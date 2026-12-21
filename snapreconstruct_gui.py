@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""Simple point-and-click window for snapreconstruct.
+
+This is a separate front end: it does not change snapreconstruct.py. It just
+lets you pick your folders with buttons, then runs the normal command-line
+tool in the background and shows its progress in a window.
+
+Usage:
+    python3 snapreconstruct_gui.py
+
+Needs Python 3.8+ with tkinter (included with the python.org installers for
+Windows and macOS; on Debian/Ubuntu: sudo apt install python3-tk) and
+ffmpeg/ffprobe on your PATH, same as the command-line tool.
+"""
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CLI = os.path.join(HERE, 'snapreconstruct.py')
+
+# The command-line tool announces each phase with a "▶ <title>" line.
+# Map the start of each title to the friendly text and step number shown here.
+PHASES = [
+    ('Probing', 'Reading your videos'),
+    ('Detecting', 'Finding pieces that belong together'),
+    ('Stitching', 'Joining the pieces into full videos'),
+    ('Renaming', 'Copying videos that were never split'),
+]
+SUMMARY_RES = {  # the closing summary lines of the command-line tool
+    'merged': re.compile(r'^✔ (\d+) videos reconstructed from (\d+) segments '
+                         r'\(([\d.]+) min'),
+    'singles': re.compile(r'^✔ (\d+) single videos'),
+}
+COUNT_RE = re.compile(r'^\s+[^:]+:\s+(\d+)/(\d+)\s*$')  # "  stitching: 12/85"
+
+
+def find_export_dir(path):
+    """Accept the export folder, chat_media itself, or a folder that holds
+    exactly one export (same rules as the command-line tool)."""
+    if not path or not os.path.isdir(path):
+        return None
+    if os.path.isdir(os.path.join(path, 'chat_media')):
+        return path
+    if os.path.basename(os.path.normpath(path)) == 'chat_media':
+        return os.path.dirname(os.path.normpath(path))
+    subs = [os.path.join(path, d) for d in os.listdir(path)
+            if os.path.isdir(os.path.join(path, d, 'chat_media'))]
+    return subs[0] if len(subs) == 1 else None
+
+
+def open_in_file_manager(path):
+    if sys.platform.startswith('win'):
+        os.startfile(path)  # noqa: E1101 (Windows only)
+    elif sys.platform == 'darwin':
+        subprocess.Popen(['open', path])
+    else:
+        subprocess.Popen(['xdg-open', path])
+
+
+class App:
+    PAD = 12
+
+    def __init__(self, root):
+        self.root = root
+        self.proc = None
+        self.lines = queue.Queue()
+        self.export_dir = None
+        self.out_dir = None
+        self.phase_count = len(PHASES)
+
+        root.title('SnapReconstruct')
+        root.minsize(560, 0)
+        self.export_var = tk.StringVar()
+        self.output_var = tk.StringVar()
+        self.copy_singles_var = tk.BooleanVar(value=True)
+        self.export_status = tk.StringVar(value='No folder chosen yet.')
+        self.status = tk.StringVar(value='Choose your Snapchat export folder to begin.')
+        self.output_touched = False
+
+        self._build()
+        self.export_var.trace_add('write', lambda *_: self._check_export())
+        self.output_var.trace_add('write', lambda *_: self._update_start())
+        root.protocol('WM_DELETE_WINDOW', self._on_close)
+
+    # ---- layout ---------------------------------------------------------
+    def _build(self):
+        p = self.PAD
+        main = ttk.Frame(self.root, padding=p)
+        main.pack(fill='both', expand=True)
+        main.columnconfigure(0, weight=1)
+
+        ttk.Label(main, text='Put your split Snapchat videos back together',
+                  font=('TkDefaultFont', 13, 'bold')).grid(sticky='w')
+        ttk.Label(main, wraplength=520, justify='left', text=(
+            'Snapchat\'s data download cuts long videos into 10-second pieces. '
+            'This joins them back into full videos. Your original files are '
+            'never changed, and nothing leaves your computer.')
+        ).grid(sticky='w', pady=(2, p))
+
+        # Step 1
+        s1 = ttk.LabelFrame(main, text=' 1. Your Snapchat export folder ', padding=p)
+        s1.grid(sticky='ew', pady=(0, p))
+        s1.columnconfigure(0, weight=1)
+        ttk.Label(s1, foreground='#555', wraplength=500, justify='left', text=(
+            'The unzipped folder you downloaded from Snapchat. '
+            'It has a "chat_media" folder inside.')).grid(columnspan=2, sticky='w')
+        self.export_entry = ttk.Entry(s1, textvariable=self.export_var)
+        self.export_entry.grid(row=1, column=0, sticky='ew', pady=(6, 0))
+        self.export_btn = ttk.Button(s1, text='Choose…', command=self._pick_export)
+        self.export_btn.grid(row=1, column=1, padx=(6, 0), pady=(6, 0))
+        self.export_status_lbl = ttk.Label(s1, textvariable=self.export_status,
+                                           foreground='#555')
+        self.export_status_lbl.grid(row=2, columnspan=2, sticky='w', pady=(4, 0))
+
+        # Step 2
+        s2 = ttk.LabelFrame(main, text=' 2. Where to save the finished videos ',
+                            padding=p)
+        s2.grid(sticky='ew', pady=(0, p))
+        s2.columnconfigure(0, weight=1)
+        ttk.Label(s2, foreground='#555', wraplength=500, justify='left', text=(
+            'A "merged_videos" folder next to your export is filled in for you. '
+            'Change it if you like.')).grid(columnspan=2, sticky='w')
+        self.output_entry = ttk.Entry(s2, textvariable=self.output_var)
+        self.output_entry.grid(row=1, column=0, sticky='ew', pady=(6, 0))
+        self.output_entry.bind('<Key>', lambda e: setattr(self, 'output_touched', True))
+        self.output_btn = ttk.Button(s2, text='Choose…', command=self._pick_output)
+        self.output_btn.grid(row=1, column=1, padx=(6, 0), pady=(6, 0))
+        self.singles_chk = ttk.Checkbutton(
+            s2, variable=self.copy_singles_var,
+            text='Also copy videos that were never split, so every video is in one place')
+        self.singles_chk.grid(row=2, columnspan=2, sticky='w', pady=(8, 0))
+
+        # Step 3
+        s3 = ttk.LabelFrame(main, text=' 3. Start ', padding=p)
+        s3.grid(sticky='ew')
+        s3.columnconfigure(0, weight=1)
+        btns = ttk.Frame(s3)
+        btns.grid(sticky='w')
+        self.start_btn = ttk.Button(btns, text='Start', command=self._start,
+                                    state='disabled')
+        self.start_btn.pack(side='left')
+        self.cancel_btn = ttk.Button(btns, text='Cancel', command=self._cancel)
+        self.open_btn = ttk.Button(btns, text='Open the finished videos',
+                                   command=lambda: open_in_file_manager(self.out_dir))
+        ttk.Style(self.root).configure('Snap.Horizontal.TProgressbar',
+                                       background='#2e7d32', troughcolor='#e6e6e6')
+        self.progress = ttk.Progressbar(s3, mode='determinate', maximum=100,
+                                        style='Snap.Horizontal.TProgressbar')
+        self.progress.grid(sticky='ew', pady=(10, 4))
+        ttk.Label(s3, textvariable=self.status, wraplength=520,
+                  justify='left').grid(sticky='w')
+
+        # Details (hidden until asked for)
+        self.details_shown = False
+        self.details_btn = ttk.Button(main, text='Show details ▸',
+                                      command=self._toggle_details)
+        self.details_btn.grid(sticky='w', pady=(p, 0))
+        self.details = ttk.Frame(main)
+        self.details.columnconfigure(0, weight=1)
+        self.details.rowconfigure(0, weight=1)
+        self.log = tk.Text(self.details, height=12, wrap='none', state='disabled',
+                           font=('TkFixedFont', 9))
+        sb = ttk.Scrollbar(self.details, command=self.log.yview)
+        self.log.configure(yscrollcommand=sb.set)
+        self.log.grid(row=0, column=0, sticky='nsew')
+        sb.grid(row=0, column=1, sticky='ns')
+        self.main = main
+
+    def _toggle_details(self):
+        self.details_shown = not self.details_shown
+        if self.details_shown:
+            self.details.grid(sticky='nsew', pady=(6, 0))
+            self.main.rowconfigure(self.details.grid_info()['row'], weight=1)
+            self.details_btn.configure(text='Hide details ▾')
+        else:
+            self.details.grid_remove()
+            self.details_btn.configure(text='Show details ▸')
+
+    # ---- folder choice --------------------------------------------------
+    def _pick_export(self):
+        path = filedialog.askdirectory(
+            parent=self.root, title='Choose your Snapchat export folder',
+            initialdir=self.export_var.get() or os.path.expanduser('~'))
+        if path:
+            self.export_var.set(os.path.normpath(path))
+
+    def _pick_output(self):
+        start = self.output_var.get()
+        start = start if os.path.isdir(start) else os.path.dirname(start) or \
+            os.path.expanduser('~')
+        path = filedialog.askdirectory(
+            parent=self.root, title='Choose where to save the finished videos',
+            initialdir=start)
+        if path:
+            self.output_touched = True
+            self.output_var.set(os.path.normpath(path))
+
+    def _check_export(self):
+        raw = self.export_var.get().strip()
+        found = find_export_dir(os.path.expanduser(raw)) if raw else None
+        self.export_dir = found
+        if self.proc is None:  # a new folder clears the previous result
+            self.progress.configure(value=0)
+            self.open_btn.pack_forget()
+        if not raw:
+            self.export_status.set('No folder chosen yet.')
+            self.export_status_lbl.configure(foreground='#555')
+        elif not found:
+            self.export_status.set('✗ No "chat_media" folder found here. '
+                                   'Pick the folder you unzipped from Snapchat.')
+            self.export_status_lbl.configure(foreground='#b00020')
+        else:
+            media = os.path.join(found, 'chat_media')
+            n = sum(1 for f in os.listdir(media) if f.lower().endswith('.mp4'))
+            names = os.path.isdir(os.path.join(found, 'json'))
+            msg = f'✓ Found {n} video file{"s" if n != 1 else ""}.'
+            if not names:
+                msg += ' (No "json" folder, so sender names will show as "unknown".)'
+            self.export_status.set(msg)
+            self.export_status_lbl.configure(foreground='#1b7f3b' if n else '#b00020')
+            if not self.output_touched:
+                self.output_var.set(os.path.normpath(
+                    os.path.join(found, os.pardir, 'merged_videos')))
+        self._update_start()
+
+    def _update_start(self):
+        ready = bool(self.export_dir and self.output_var.get().strip()
+                     and self.proc is None)
+        self.start_btn.configure(state='normal' if ready else 'disabled')
+        if self.proc is None and not ready and not self.export_dir:
+            self.status.set('Choose your Snapchat export folder to begin.')
+        elif self.proc is None and ready and self.progress['value'] == 0:
+            self.status.set('Ready. Press Start.')
+
+    # ---- running --------------------------------------------------------
+    def _start(self):
+        missing = [t for t in ('ffmpeg', 'ffprobe') if not shutil.which(t)]
+        if missing:
+            messagebox.showerror('ffmpeg is needed', (
+                'SnapReconstruct uses the free tool ffmpeg to join videos, '
+                'but it was not found on this computer.\n\n'
+                'Install it, then try again:\n'
+                '  Windows:  winget install ffmpeg\n'
+                '  macOS:    brew install ffmpeg\n'
+                '  Linux:    sudo apt install ffmpeg'), parent=self.root)
+            return
+        if not os.path.exists(CLI):
+            messagebox.showerror('File missing', (
+                f'Could not find snapreconstruct.py next to this program:\n{CLI}'),
+                parent=self.root)
+            return
+        self.out_dir = os.path.abspath(os.path.expanduser(self.output_var.get().strip()))
+        cmd = [sys.executable, '-u', CLI, self.export_dir, '-o', self.out_dir]
+        if not self.copy_singles_var.get():
+            cmd.append('--merged-only')
+        self.phase_count = len(PHASES) - (0 if self.copy_singles_var.get() else 1)
+
+        self._clear_log()
+        self._log('$ ' + ' '.join(cmd) + '\n')
+        env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1')
+        kwargs = {}
+        if sys.platform.startswith('win'):
+            kwargs['creationflags'] = 0x08000000  # CREATE_NO_WINDOW
+        try:
+            self.proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, env=env, encoding='utf-8',
+                errors='replace', **kwargs)
+        except OSError as e:
+            self.proc = None
+            messagebox.showerror('Could not start', str(e), parent=self.root)
+            return
+
+        self.summary = {}
+        self.failed_count = 0
+        self.progress.configure(value=0)
+        self.status.set('Starting…')
+        self._set_running(True)
+        threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
+        self.root.after(100, self._poll)
+
+    def _reader(self, proc):
+        for line in proc.stdout:
+            self.lines.put(line)
+        proc.wait()
+        self.lines.put(None)
+
+    def _poll(self):
+        done = False
+        try:
+            while True:
+                line = self.lines.get_nowait()
+                if line is None:
+                    done = True
+                    break
+                self._log(line)
+                self._interpret(line.rstrip('\n'))
+        except queue.Empty:
+            pass
+        if done:
+            self._finished()
+        else:
+            self.root.after(100, self._poll)
+
+    def _interpret(self, line):
+        if line.startswith('▶ '):
+            title = line[2:]
+            for i, (key, text) in enumerate(PHASES):
+                if title.startswith(key):
+                    self.phase_index = min(i, self.phase_count - 1)
+                    self.phase_text = text
+                    self._show_phase(0, 0)
+                    break
+            return
+        m = COUNT_RE.match(line)
+        if m and hasattr(self, 'phase_index'):
+            self._show_phase(int(m.group(1)), int(m.group(2)))
+            return
+        stripped = line.strip()
+        for key, rx in SUMMARY_RES.items():
+            m = rx.match(stripped)
+            if m:
+                self.summary[key] = m.groups()
+        if stripped.startswith('✗') and 'FAILED' not in stripped:
+            self.failed_count += 1
+
+    def _show_phase(self, n, total):
+        share = 100 / self.phase_count
+        frac = n / total if total else 0
+        self.progress.configure(value=share * (self.phase_index + frac))
+        step = f'Step {self.phase_index + 1} of {self.phase_count}: {self.phase_text}'
+        self.status.set(f'{step} ({n} of {total})…' if total else step + '…')
+
+    def _finished(self):
+        code = self.proc.returncode
+        cancelled = getattr(self, 'cancelled', False)
+        self.proc = None
+        self.cancelled = False
+        self._set_running(False)
+        self._update_start()
+        if hasattr(self, 'phase_index'):
+            del self.phase_index
+        if cancelled:
+            self.progress.configure(value=0)
+            self.status.set('Cancelled. Files already finished were kept in the '
+                            'output folder.')
+        elif code == 0:
+            self.progress.configure(value=100)
+            self.status.set(self._summary_text())
+            self.open_btn.pack(side='left', padx=(6, 0))
+            if self.failed_count and not self.details_shown:
+                self._toggle_details()
+        else:
+            self.status.set('Something went wrong. The details below show what '
+                            'happened.')
+            if not self.details_shown:
+                self._toggle_details()
+
+    def _summary_text(self):
+        def n(count, one, many):
+            return f'{count} {one if int(count) == 1 else many}'
+        parts = []
+        if 'merged' in self.summary:
+            vids, segs, mins = self.summary['merged']
+            if int(vids):
+                parts.append(f'Joined {n(vids, "video", "videos")} from '
+                             f'{n(segs, "piece", "pieces")} ({mins} minutes in total).')
+            else:
+                parts.append('No split videos were found.')
+        if 'singles' in self.summary:
+            k = self.summary['singles'][0]
+            parts.append(f'Copied {n(k, "video", "videos")} that '
+                         f'{"was" if int(k) == 1 else "were"} never split.')
+        if self.failed_count:
+            parts.append(f'{n(self.failed_count, "video", "videos")} could not be '
+                         'joined; the details below say why.')
+        return 'Done! ' + ' '.join(parts)
+
+    def _cancel(self):
+        if self.proc and self.proc.poll() is None:
+            self.cancelled = True
+            self.status.set('Cancelling…')
+            self.proc.terminate()
+
+    def _set_running(self, running):
+        state = 'disabled' if running else 'normal'
+        for w in (self.export_entry, self.export_btn, self.output_entry,
+                  self.output_btn, self.singles_chk):
+            w.configure(state=state)
+        self.start_btn.configure(state='disabled')
+        if running:
+            self.open_btn.pack_forget()
+            self.cancel_btn.pack(side='left', padx=(6, 0))
+        else:
+            self.cancel_btn.pack_forget()
+
+    def _on_close(self):
+        if self.proc and self.proc.poll() is None:
+            if not messagebox.askyesno(
+                    'Still working', 'Videos are still being joined. Stop and quit?',
+                    parent=self.root):
+                return
+            self.proc.terminate()
+        self.root.destroy()
+
+    # ---- log ------------------------------------------------------------
+    def _log(self, text):
+        self.log.configure(state='normal')
+        self.log.insert('end', text)
+        self.log.see('end')
+        self.log.configure(state='disabled')
+
+    def _clear_log(self):
+        self.log.configure(state='normal')
+        self.log.delete('1.0', 'end')
+        self.log.configure(state='disabled')
+
+
+def main():
+    root = tk.Tk()
+    try:
+        ttk.Style(root).theme_use('clam' if sys.platform.startswith('linux')
+                                  else ttk.Style(root).theme_use())
+    except tk.TclError:
+        pass
+    App(root)
+    root.mainloop()
+
+
+if __name__ == '__main__':
+    main()
