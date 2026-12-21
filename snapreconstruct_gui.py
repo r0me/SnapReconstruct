@@ -56,6 +56,44 @@ SUMMARY_RES = {  # the closing summary lines of the command-line tool
 }
 COUNT_RE = re.compile(r'^\s+[^:]+:\s+(\d+)/(\d+)\s*$')  # "  stitching: 12/85"
 
+BG, FIELD, BUTTON, HOVER, LINE = '#17181a', '#222427', '#2e3135', '#3b3f44', '#44484e'
+TEXT, DIM, OFF = '#efefef', '#a8abb0', '#73777d'
+GOOD, BAD, ACCENT = '#5fcf80', '#ff8a8a', '#338ced'
+
+
+def apply_dark(root):
+    """Colour every widget. Based on the 'clam' theme, because the native
+    Windows and macOS themes ignore colours."""
+    root.configure(background=BG)
+    style = ttk.Style(root)
+    style.theme_use('clam')
+    style.configure('.', background=BG, foreground=TEXT, fieldbackground=FIELD,
+                    bordercolor=LINE, lightcolor=LINE, darkcolor=LINE,
+                    troughcolor=FIELD, insertcolor=TEXT, focuscolor=ACCENT,
+                    selectbackground=ACCENT, selectforeground='#ffffff')
+    style.map('.', foreground=[('disabled', OFF)])
+    style.configure('TLabelframe.Label', background=BG, foreground=TEXT)
+    style.configure('TButton', background=BUTTON, padding=(10, 5))
+    style.map('TButton', background=[('disabled', BG), ('pressed', LINE), ('active', HOVER)])
+    style.map('TEntry', fieldbackground=[('disabled', BG), ('readonly', BG)])
+    for name in ('TRadiobutton', 'TCheckbutton'):
+        style.configure(name, indicatorbackground=FIELD, indicatorforeground='#ffffff')
+        style.map(name, background=[('active', BG)],
+                  indicatorbackground=[('disabled', BG), ('selected', ACCENT), ('active', HOVER)])
+    style.configure('TScrollbar', background=BUTTON, arrowcolor=TEXT)
+    style.map('TScrollbar', background=[('disabled', BG), ('active', HOVER)])
+    style.configure('Snap.Horizontal.TProgressbar', background='#2e9d4f', troughcolor=FIELD)
+    if sys.platform.startswith('win'):
+        try:        # dark title bar, Windows 10 2004 and newer
+            import ctypes
+            root.update_idletasks()
+            window = ctypes.windll.user32.GetParent(root.winfo_id())
+            on = ctypes.c_int(1)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(window), 20, ctypes.byref(on), ctypes.sizeof(on))
+        except (AttributeError, OSError):
+            pass
+
 
 def find_export_dir(path):
     """Accept the export folder, chat_media itself, or a folder that holds
@@ -138,7 +176,7 @@ class App:
         s1 = ttk.LabelFrame(main, text=' 1. Your Snapchat export ', padding=p)
         s1.grid(sticky='ew', pady=(0, p))
         s1.columnconfigure(0, weight=1)
-        self.export_help = ttk.Label(s1, foreground='#555', wraplength=500, justify='left')
+        self.export_help = ttk.Label(s1, foreground=DIM, wraplength=500, justify='left')
         self.export_help.grid(columnspan=3, sticky='w')
         self.export_entry = ttk.Entry(s1, textvariable=self.export_var)
         self.export_entry.grid(row=1, column=0, sticky='ew', pady=(6, 0))
@@ -146,7 +184,7 @@ class App:
         self.export_btn.grid(row=1, column=2, padx=(6, 0), pady=(6, 0))
         self.zip_btn = ttk.Button(s1, text='Choose ZIP…', command=self._pick_zip)
         self.export_status_lbl = ttk.Label(s1, textvariable=self.export_status,
-                                           foreground='#555')
+                                           foreground=DIM)
         self.export_status_lbl.grid(row=2, columnspan=3, sticky='w', pady=(4, 0))
 
         # Step 2
@@ -154,7 +192,7 @@ class App:
                             padding=p)
         s2.grid(sticky='ew', pady=(0, p))
         s2.columnconfigure(0, weight=1)
-        self.output_help = ttk.Label(s2, foreground='#555', wraplength=500, justify='left')
+        self.output_help = ttk.Label(s2, foreground=DIM, wraplength=500, justify='left')
         self.output_help.grid(columnspan=2, sticky='w')
         self.output_entry = ttk.Entry(s2, textvariable=self.output_var)
         self.output_entry.grid(row=1, column=0, sticky='ew', pady=(6, 0))
@@ -177,8 +215,6 @@ class App:
         self.start_btn.pack(side='left')
         self.cancel_btn = ttk.Button(btns, text='Cancel', command=self._cancel)
         self.open_btn = ttk.Button(btns, command=self._open_result)
-        ttk.Style(self.root).configure('Snap.Horizontal.TProgressbar',
-                                       background='#2e7d32', troughcolor='#e6e6e6')
         self.progress = ttk.Progressbar(s3, mode='determinate', maximum=100,
                                         style='Snap.Horizontal.TProgressbar')
         self.progress.grid(sticky='ew', pady=(10, 4))
@@ -194,7 +230,9 @@ class App:
         self.details.columnconfigure(0, weight=1)
         self.details.rowconfigure(0, weight=1)
         self.log = tk.Text(self.details, height=12, wrap='none', state='disabled',
-                           font=('TkFixedFont', 9))
+                           font=('TkFixedFont', 9), background=FIELD, foreground=TEXT,
+                           insertbackground=TEXT, selectbackground=ACCENT, relief='flat',
+                           highlightthickness=1, highlightbackground=LINE)
         sb = ttk.Scrollbar(self.details, command=self.log.yview)
         self.log.configure(yscrollcommand=sb.set)
         self.log.grid(row=0, column=0, sticky='nsew')
@@ -291,19 +329,19 @@ class App:
             self.open_btn.pack_forget()
         if not raw:
             self.export_status.set('Nothing chosen yet.')
-            self.export_status_lbl.configure(foreground='#555')
+            self.export_status_lbl.configure(foreground=DIM)
         elif not found and self.archiving:
             self.export_status.set('✗ No Snapchat export found here.')
-            self.export_status_lbl.configure(foreground='#b00020')
+            self.export_status_lbl.configure(foreground=BAD)
         elif self.archiving:
             self.export_status.set(f'✓ Found {len(files):,} photos, videos and other files.')
-            self.export_status_lbl.configure(foreground='#1b7f3b')
+            self.export_status_lbl.configure(foreground=GOOD)
             if not self.output_touched:
                 self.output_var.set(os.path.join(os.path.dirname(sources[0]), 'snapchat_archive'))
         elif not found:
             self.export_status.set('✗ No "chat_media" folder found here. '
                                    'Pick the folder you unzipped from Snapchat.')
-            self.export_status_lbl.configure(foreground='#b00020')
+            self.export_status_lbl.configure(foreground=BAD)
         else:
             media = os.path.join(found, 'chat_media')
             n = sum(1 for f in os.listdir(media) if f.lower().endswith('.mp4'))
@@ -312,7 +350,7 @@ class App:
             if not names:
                 msg += ' (No "json" folder, so sender names will show as "unknown".)'
             self.export_status.set(msg)
-            self.export_status_lbl.configure(foreground='#1b7f3b' if n else '#b00020')
+            self.export_status_lbl.configure(foreground=GOOD if n else BAD)
             if not self.output_touched:
                 self.output_var.set(os.path.normpath(
                     os.path.join(found, os.pardir, 'merged_videos')))
@@ -534,11 +572,7 @@ class App:
 
 def main():
     root = tk.Tk()
-    try:
-        ttk.Style(root).theme_use('clam' if sys.platform.startswith('linux')
-                                  else ttk.Style(root).theme_use())
-    except tk.TclError:
-        pass
+    apply_dark(root)
     App(root)
     root.mainloop()
 

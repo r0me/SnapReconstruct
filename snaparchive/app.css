@@ -1,16 +1,14 @@
 :root {
-  color-scheme: light;
-  --bg: #f4f5f7; --card: #ffffff; --line: #e2e4e8; --text: #191919; --dim: #666666;
-  --mine: #1b64be; --mine-text: #ffffff; --theirs: #e9ebef;
-  --s1: #257de0; --s2: #f47230; --grid: #e6e6e6; --accent: #1b64be;
+  color-scheme: dark;
+  --bg: #111214; --card: #191919; --line: #303236; --text: #efefef; --dim: #9c9c9c;
+  --mine: #1b64be; --mine-text: #ffffff; --theirs: #2b2d31;
+  --s1: #338ced; --s2: #e76624; --grid: #2d2d2d; --accent: #6aabf1;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #111214; --card: #191919; --line: #303236; --text: #efefef; --dim: #9c9c9c;
-    --mine: #1b64be; --theirs: #2b2d31;
-    --s1: #338ced; --s2: #e76624; --grid: #2d2d2d; --accent: #6aabf1;
-  }
+/* PDFs and paper stay light: dark pages waste ink and are hard to read. */
+:root.print {
+  color-scheme: light;
+  --bg: #ffffff; --card: #ffffff; --line: #e2e4e8; --text: #191919; --dim: #666666;
+  --theirs: #e9ebef; --s1: #257de0; --s2: #f47230; --grid: #e6e6e6; --accent: #1b64be;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
@@ -124,7 +122,15 @@ details { margin-top: 8px; } summary { cursor: pointer; padding: 8px 0; }
 .map #map { flex: 1; min-height: 200px; background: var(--theirs); }
 .map .bar { margin: 0; padding: 10px 16px; background: var(--card); }
 .map input[type=range] { flex: 1 1 200px; padding: 0; }
-.pop img { width: 150px; display: block; border-radius: 6px; }
+/* The street map only comes in light colours, so it is inverted. */
+.leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9); }
+.map .leaflet-bar a, .map .leaflet-popup-content-wrapper, .map .leaflet-popup-tip,
+.map .leaflet-container .leaflet-control-attribution { background: var(--card); color: var(--text); }
+.map .leaflet-bar a { border-color: var(--line); }
+.map .leaflet-bar a.leaflet-disabled { color: var(--dim); }
+.map .leaflet-container .leaflet-control-attribution a { color: var(--accent); }
+/* Fixed size, so the popup is placed right before the picture has loaded. */
+.pop img { width: 150px; height: 200px; object-fit: cover; display: block; border-radius: 6px; }
 
 @media (max-width: 760px) {
   .chats { grid-template-columns: 1fr; }
