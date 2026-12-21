@@ -1,0 +1,33 @@
+SnapReconstruct - quick start
+=============================
+
+Rejoins the long videos that Snapchat's "My Data" export splits into
+10-second pieces. Everything runs on your computer; nothing is uploaded.
+
+1. Download your data from Snapchat (accounts.snapchat.com -> My Data),
+   making sure "Export your Memories / Chat Media" is included, and unzip it.
+
+2. Start SnapReconstruct:
+     Windows: double-click snapreconstruct.exe
+              If Windows SmartScreen says "Windows protected your PC",
+              click "More info" -> "Run anyway".
+     macOS:   double-click "Start SnapReconstruct.command".
+              The first time, macOS may say it can't verify the developer.
+              Open System Settings -> Privacy & Security, scroll down and
+              click "Open Anyway" (you may need to do this once for each of
+              snapreconstruct, ffmpeg and ffprobe). Or run this once in
+              Terminal, dragging this folder onto the window for the path:
+                  xattr -dr com.apple.quarantine <this folder>
+     Linux:   run ./snapreconstruct in a terminal.
+
+3. A window asks for your export folder: pick the unzipped folder (the one
+   that contains "chat_media"). A second window asks where to save the
+   videos; press Cancel to use a "merged_videos" folder next to the export.
+
+4. Wait for it to finish. Your rejoined videos are in the output folder,
+   named like 2025-11-16_20-42-53_username_4parts.mp4.
+
+Keep ffmpeg and ffprobe in the same folder as snapreconstruct - it needs them.
+Your original export files are never changed.
+
+Help and source: https://github.com/r0me/SnapReconstruct

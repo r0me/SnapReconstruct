@@ -24,6 +24,8 @@ import sys
 import tempfile
 import time
 
+__version__ = '1.0.0'
+
 CLUSTER_GAP_S = 5        # segments of one video share creation_time within this
 FRAME_MATCH_MAX = 30     # mean abs gray diff; real boundaries score <25, unrelated >36
 SENDER_MATCH_MAX_S = 120 # history event must be this close to attribute a sender
@@ -78,6 +80,36 @@ class Progress:
             print()
         elapsed = time.monotonic() - self.start
         print(f'  done in {elapsed:.1f}s', flush=True)
+
+
+def find_tool(name):
+    """Locate ffmpeg/ffprobe. A copy sitting next to the program (how the
+    downloadable release ships it) wins over whatever is on PATH, so the
+    standalone build works without the user installing anything."""
+    exe = name + ('.exe' if sys.platform.startswith('win') else '')
+    if getattr(sys, 'frozen', False):
+        here = os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        here = os.path.dirname(os.path.abspath(__file__))
+    for d in (here, os.path.join(here, 'ffmpeg')):
+        cand = os.path.join(d, exe)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return shutil.which(name)
+
+
+FFMPEG = find_tool('ffmpeg') or 'ffmpeg'
+FFPROBE = find_tool('ffprobe') or 'ffprobe'
+
+
+def check_tools():
+    missing = [n for n, p in (('ffmpeg', FFMPEG), ('ffprobe', FFPROBE))
+               if not (os.path.isfile(p) or shutil.which(p))]
+    if missing:
+        sys.exit(f'{" and ".join(missing)} not found.\n'
+                 '  If you downloaded the ready-made release, keep ffmpeg and '
+                 'ffprobe in the same folder as snapreconstruct.\n'
+                 '  Otherwise install ffmpeg: https://ffmpeg.org/download.html')
 
 
 def phase(title):
@@ -150,7 +182,7 @@ def resolve_export_dir(path):
 
 def ffprobe(path):
     p = subprocess.run(
-        ['ffprobe', '-v', 'quiet', '-print_format', 'json',
+        [FFPROBE, '-v', 'quiet', '-print_format', 'json',
          '-show_format', '-show_streams', path],
         capture_output=True, text=True)
     return json.loads(p.stdout) if p.stdout else None
@@ -205,11 +237,11 @@ def boundary_frames(media_dir, fname, cache_dir):
         src = os.path.join(media_dir, fname)
         scale = f'scale={FRAME_SIZE}:{FRAME_SIZE}'
         subprocess.run(
-            ['ffmpeg', '-y', '-v', 'error', '-i', src, '-frames:v', '1',
+            [FFMPEG, '-y', '-v', 'error', '-i', src, '-frames:v', '1',
              '-vf', scale, '-f', 'rawvideo', '-pix_fmt', 'gray', base + '.first'],
             check=True)
         p = subprocess.run(
-            ['ffmpeg', '-y', '-v', 'error', '-sseof', '-0.3', '-i', src,
+            [FFMPEG, '-y', '-v', 'error', '-sseof', '-0.3', '-i', src,
              '-vf', scale, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'],
             capture_output=True, check=True)
         with open(base + '.last', 'wb') as fh:
@@ -315,7 +347,7 @@ def merge_chain(chain, media_dir, out_path, ct, mtime, tmp_dir):
             f'concat=n={len(chain)}:v=1:a={1 if all_audio else 0}[v]' + \
             ('[a]' if all_audio else '')
         maps = ['-map', '[v]'] + (['-map', '[a]'] if all_audio else [])
-        cmd = (['ffmpeg', '-y', '-v', 'error'] + inputs
+        cmd = ([FFMPEG, '-y', '-v', 'error'] + inputs
                + ['-filter_complex', fc] + maps
                + ['-c:v', 'libx264', '-crf', '18', '-preset', 'medium']
                + (['-c:a', 'aac', '-b:a', '160k'] if all_audio else [])
@@ -328,7 +360,7 @@ def merge_chain(chain, media_dir, out_path, ct, mtime, tmp_dir):
             t = os.path.join(tmp_dir, f'norm{k}.mp4')
             maps = ['-map', '0:v:0'] + (['-map', '0:a:0'] if all_audio else [])
             subprocess.run(
-                ['ffmpeg', '-y', '-v', 'error', '-i', os.path.join(media_dir, x['f'])]
+                [FFMPEG, '-y', '-v', 'error', '-i', os.path.join(media_dir, x['f'])]
                 + maps + ['-c', 'copy', t], check=True)
             norm_files.append(t)
         lst = os.path.join(tmp_dir, 'concat.txt')
@@ -336,7 +368,7 @@ def merge_chain(chain, media_dir, out_path, ct, mtime, tmp_dir):
             for t in norm_files:
                 fh.write(f"file '{t}'\n")
         r = subprocess.run(
-            ['ffmpeg', '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', lst,
+            [FFMPEG, '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', lst,
              '-c', 'copy', '-movflags', '+faststart',
              '-metadata', 'creation_time=' + ct, out_path],
             capture_output=True, text=True)
@@ -390,7 +422,11 @@ def main():
                          '(Cancel there = default <export_dir>/../merged_videos)')
     ap.add_argument('--merged-only', action='store_true',
                     help='only write stitched videos; skip copying single-segment ones')
+    ap.add_argument('--version', action='version',
+                    version=f'snapreconstruct {__version__} '
+                            f'(ffmpeg: {FFMPEG}, ffprobe: {FFPROBE})')
     args = ap.parse_args()
+    check_tools()
 
     if args.export_dir is None:
         print('No export folder given - opening folder picker...')
@@ -480,5 +516,40 @@ def main():
     print(f'→ {out_dir}')
 
 
+def run():
+    """Entry point. When the standalone build is started by double-clicking
+    (frozen, no arguments), keep the console window open at the end so the
+    summary or error can be read before it closes."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors='replace')
+        except (AttributeError, ValueError):
+            pass
+    double_clicked = getattr(sys, 'frozen', False) and len(sys.argv) == 1
+    code = 0
+    try:
+        main()
+    except SystemExit as e:
+        if e.code not in (None, 0):
+            if not isinstance(e.code, int):
+                print(f'\nError: {e.code}', file=sys.stderr)
+            code = e.code if isinstance(e.code, int) else 1
+    except KeyboardInterrupt:
+        print('\ninterrupted')
+        code = 130
+    except Exception:
+        if not double_clicked:
+            raise
+        import traceback
+        traceback.print_exc()
+        code = 1
+    if double_clicked and sys.stdin and sys.stdin.isatty():
+        try:
+            input('\nPress Enter to close this window...')
+        except (EOFError, KeyboardInterrupt):
+            pass
+    sys.exit(code)
+
+
 if __name__ == '__main__':
-    main()
+    run()

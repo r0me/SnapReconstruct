@@ -1,0 +1,112 @@
+name: Build standalone release
+
+# Push a tag like v1.0.0 to build every platform and publish a GitHub Release.
+# Run it by hand (Actions tab -> Run workflow) to just build the zips as
+# downloadable workflow artifacts without publishing anything.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows-x64, os: windows-latest }
+          - { platform: macos-arm64, os: macos-15 }
+          - { platform: macos-x64,   os: macos-15-intel }
+          - { platform: linux-x64,   os: ubuntu-22.04 }   # older glibc = runs on more distros
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PKG: snapreconstruct-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyInstaller
+        run: python -m pip install --upgrade pip pyinstaller
+
+      - name: Build executable
+        run: python -m PyInstaller --onefile --name snapreconstruct --clean --noconfirm snapreconstruct.py
+
+      - name: Assemble folder
+        run: |
+          mkdir -p "$PKG"
+          cp dist/snapreconstruct* "$PKG/"
+          python packaging/fetch_ffmpeg.py ${{ matrix.platform }} "$PKG"
+          cp packaging/QUICKSTART.txt README.md LICENSE "$PKG/"
+          if [[ "${{ matrix.platform }}" == macos-* ]]; then
+            cp "packaging/Start SnapReconstruct.command" "$PKG/"
+          fi
+
+      - name: Smoke test
+        run: |
+          out=$("$PKG/snapreconstruct" --version)
+          echo "$out"
+          # must pick up the bundled ffmpeg, not one from the runner's PATH
+          echo "$out" | grep -q "$PKG" || { echo "bundled ffmpeg not used"; exit 1; }
+          "$PKG"/ffmpeg -hide_banner -version | head -1
+          "$PKG"/ffprobe -hide_banner -version | head -1
+
+      - name: Zip
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            7z a -tzip "$PKG.zip" "$PKG" > /dev/null
+          else
+            zip -qry "$PKG.zip" "$PKG"   # keeps the executable bit
+          fi
+          ls -l "$PKG.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PKG }}
+          path: ${{ env.PKG }}.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notes.md <<'NOTES'
+          ## Download
+
+          No Python or ffmpeg install needed. Pick the zip for your computer, unzip it, and follow `QUICKSTART.txt` inside.
+
+          | Your computer | Download |
+          |---|---|
+          | Windows 10/11 | `snapreconstruct-windows-x64.zip` |
+          | Mac with Apple chip (M1 or later) | `snapreconstruct-macos-arm64.zip` |
+          | Mac with Intel chip | `snapreconstruct-macos-x64.zip` |
+          | Linux (x86-64) | `snapreconstruct-linux-x64.zip` |
+
+          Not sure which Mac you have? Apple menu → About This Mac: "Chip: Apple M…" means Apple chip, "Processor: Intel" means Intel.
+
+          Each zip bundles unmodified [FFmpeg](https://ffmpeg.org) builds (GPL); see `FFMPEG-NOTICE.txt` inside.
+          NOTES
+          gh release create "$TAG" dist/*.zip \
+            --repo "$GITHUB_REPOSITORY" --title "SnapReconstruct $TAG" \
+            --notes-file notes.md --verify-tag

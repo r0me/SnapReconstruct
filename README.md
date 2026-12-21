@@ -11,6 +11,19 @@ When you download your data from Snapchat ([accounts.snapchat.com](https://accou
 
 `snapreconstruct` puts them back together, losslessly, with one command.
 
+## ⬇️ Download (no Python needed)
+
+Grab the zip for your computer from the [latest release](https://github.com/r0me/SnapReconstruct/releases/latest), unzip it, and double-click `snapreconstruct.exe` (Windows) or `Start SnapReconstruct.command` (Mac). ffmpeg is already included. `QUICKSTART.txt` in the zip walks through the first run, including the one-time "unverified developer" prompt on Windows and macOS.
+
+| Your computer | Download |
+|---|---|
+| Windows 10/11 | `snapreconstruct-windows-x64.zip` |
+| Mac with Apple chip (M1 or later) | `snapreconstruct-macos-arm64.zip` |
+| Mac with Intel chip | `snapreconstruct-macos-x64.zip` |
+| Linux (x86-64) | `snapreconstruct-linux-x64.zip` |
+
+Prefer running from source? See [Requirements](#-requirements) and [Usage](#-usage) below.
+
 ```console
 $ python3 snapreconstruct.py mydata~1786999390670
 
@@ -59,7 +72,7 @@ Live progress bars show the current file and an ETA; output degrades gracefully 
 ## 📦 Requirements
 
 - Python 3.8+ (standard library only — `requirements.txt` exists for tooling but is intentionally empty)
-- [ffmpeg / ffprobe](https://ffmpeg.org/download.html) on your `PATH`
+- [ffmpeg / ffprobe](https://ffmpeg.org/download.html) on your `PATH` (or next to `snapreconstruct.py`)
 
 ## 🚀 Usage
 
@@ -144,6 +157,16 @@ merged_videos/
 - Ordering relies on visual continuity at segment boundaries. A hard scene cut *exactly* on a 10-second boundary of a single recording could break a chain (in practice Snapchat segments are cut mid-recording, so boundaries always connect).
 - Sender attribution needs the export's `json/` folder; without it, files are named with `unknown`.
 - Only `.mp4` files in `chat_media/` are considered; images and overlay files are ignored.
+
+## 🛠️ Making a release
+
+Push a version tag and GitHub Actions builds all four zips (PyInstaller + bundled static ffmpeg) and publishes them as a GitHub Release:
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+Running the *Build standalone release* workflow by hand from the Actions tab builds the zips as downloadable artifacts without publishing. The packaging bits live in `packaging/` and `.github/workflows/release.yml`.
 
 ## 📄 License
 
