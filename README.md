@@ -4,6 +4,7 @@
 
 [![Python](https://img.shields.io/badge/python-3.8%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![FFmpeg](https://img.shields.io/badge/requires-ffmpeg-007808?logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
+[![tests](https://github.com/r0me/SnapReconstruct/actions/workflows/tests.yml/badge.svg)](https://github.com/r0me/SnapReconstruct/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![No cloud](https://img.shields.io/badge/runs-100%25%20local-success)]()
 
@@ -144,6 +145,16 @@ merged_videos/
 - Ordering relies on visual continuity at segment boundaries. A hard scene cut *exactly* on a 10-second boundary of a single recording could break a chain (in practice Snapchat segments are cut mid-recording, so boundaries always connect).
 - Sender attribution needs the export's `json/` folder; without it, files are named with `unknown`.
 - Only `.mp4` files in `chat_media/` are considered; images and overlay files are ignored.
+
+## 🧪 Tests
+
+The test suite needs only Python and ffmpeg (with libx264 and libx265). It generates a small synthetic export on the fly, so no real Snapchat data is involved:
+
+```bash
+python -m unittest discover -s tests -t . -v
+```
+
+It covers clustering by creation time, ordering segments by frame continuity (with file names deliberately out of order), keeping unrelated clips from the same burst separate, merging a video whose parts mix h264 and HEVC, and a full CLI run. CI runs the same command on every push and pull request.
 
 ## 📄 License
 
