@@ -91,13 +91,18 @@ class SenderTest(unittest.TestCase):
 
 
 class PathTest(unittest.TestCase):
-    def test_unique_path_adds_suffix(self):
+    def test_name_allocator_suffixes_within_a_run(self):
+        names = sr.NameAllocator()
+        self.assertEqual(names.take('v.mp4'), 'v.mp4')
+        self.assertEqual(names.take('v.mp4'), 'v_2.mp4')
+        self.assertEqual(names.take('V.mp4'), 'V_3.mp4')  # case-insensitive FS
+        self.assertEqual(names.take('w.mp4'), 'w.mp4')
+
+    def test_name_allocator_ignores_files_from_earlier_runs(self):
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(sr.unique_path(d, 'v.mp4'), os.path.join(d, 'v.mp4'))
             open(os.path.join(d, 'v.mp4'), 'w').close()
-            open(os.path.join(d, 'v_2.mp4'), 'w').close()
-            self.assertEqual(sr.unique_path(d, 'v.mp4'),
-                             os.path.join(d, 'v_3.mp4'))
+            # a rerun reuses the same name instead of making v_2.mp4
+            self.assertEqual(sr.NameAllocator().take('v.mp4'), 'v.mp4')
 
     def test_resolve_export_dir(self):
         with tempfile.TemporaryDirectory() as d:

@@ -146,7 +146,57 @@ class SyntheticExportTest(unittest.TestCase):
         self.assertEqual(self.streams(d, 'video')[0]['codec_name'], 'h264')
         self.assertEqual(len(self.streams(d, 'audio')), 1)
 
+    def merge_partial_audio(self, codecs):
+        media = tempfile.mkdtemp(dir=self._tmp.name)
+        names = [f'p{i}.mp4' for i in range(len(codecs))]
+        audios = [i != 0 for i in range(len(codecs))]  # first part is silent
+        synth.make_split_video(media, names, synth.RAMP_A, BURST_CT,
+                               codecs=codecs, audios=audios)
+        rows = {r['f']: r for r in sr.probe_videos(media)}
+        chain = [rows[n] for n in names]
+        out = os.path.join(media, 'out.mp4')
+        err = sr.merge_chain(chain, media, out, chain[0]['ct'],
+                             chain[0]['mtime'], tempfile.mkdtemp(dir=self._tmp.name))
+        self.assertIsNone(err)
+        d = sr.ffprobe(out)
+        self.assertAlmostEqual(float(d['format']['duration']),
+                               len(names) * synth.SEG_S, delta=0.3)
+        audio = self.streams(d, 'audio')
+        self.assertEqual(len(audio), 1)
+        self.assertAlmostEqual(float(audio[0]['duration']),
+                               len(names) * synth.SEG_S, delta=0.3)
+
+    def test_merge_keeps_audio_when_a_part_is_silent(self):
+        self.merge_partial_audio(['h264', 'h264', 'h264'])
+
+    def test_merge_mixed_codec_keeps_audio_when_a_part_is_silent(self):
+        self.merge_partial_audio(['h264', 'hevc'])
+
+    def test_merge_failure_returns_error_and_writes_nothing(self):
+        chain = [self.by_name[n] for n in SPLIT]
+        out = os.path.join(tempfile.mkdtemp(dir=self._tmp.name), 'out.mp4')
+        err = sr.merge_chain(chain, os.path.join(self._tmp.name, 'missing'), out,
+                             chain[0]['ct'], chain[0]['mtime'],
+                             tempfile.mkdtemp(dir=self._tmp.name))
+        self.assertTrue(err)
+        self.assertFalse(os.path.exists(out))
+
     # --- whole CLI -------------------------------------------------------
+
+    def test_cli_rerun_does_not_duplicate(self):
+        out = os.path.join(self._tmp.name, 'rerun_out')
+        for _ in range(2):
+            p = subprocess.run(
+                [sys.executable, os.path.join(ROOT, 'snapreconstruct.py'),
+                 self.export, '-o', out],
+                capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                timeout=300)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        with open(os.path.join(out, 'merge_report.json')) as fh:
+            report = json.load(fh)
+        expected = {r['output'] for r in report['merged'] + report['singles']}
+        expected.add('merge_report.json')
+        self.assertEqual(set(os.listdir(out)), expected)
 
     def test_cli_end_to_end(self):
         out = os.path.join(self._tmp.name, 'cli_out')
