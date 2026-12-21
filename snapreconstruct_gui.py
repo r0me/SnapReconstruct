@@ -241,7 +241,10 @@ class App:
 
     # ---- running --------------------------------------------------------
     def _start(self):
-        missing = [t for t in ('ffmpeg', 'ffprobe') if not shutil.which(t)]
+        exe = '.exe' if sys.platform.startswith('win') else ''
+        missing = [t for t in ('ffmpeg', 'ffprobe')
+                   if not (shutil.which(t)
+                           or os.path.isfile(os.path.join(HERE, t + exe)))]
         if missing:
             messagebox.showerror('ffmpeg is needed', (
                 'SnapReconstruct uses the free tool ffmpeg to join videos, '

@@ -13,3 +13,9 @@ __pycache__/
 *.pyc
 mia/
 *_merged/
+
+# standalone build output
+build/
+dist/
+*.spec
+snapreconstruct-*/
