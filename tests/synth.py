@@ -53,17 +53,19 @@ def encode(out_path, source, start, duration, creation_time, codec='h264',
     subprocess.run(cmd, check=True, capture_output=True)
 
 
-def make_split_video(media_dir, names, expr, creation_time, codecs=None):
+def make_split_video(media_dir, names, expr, creation_time, codecs=None,
+                     audios=None):
     """Write one continuous video as len(names) consecutive segments.
 
     names[i] is the file name of segment i (in true playback order); pass
     names whose alphabetical order differs from playback order to prove the
     tool orders by frame content and not by name."""
     codecs = codecs or ['h264'] * len(names)
+    audios = audios or [True] * len(names)
     src = ramp_source(expr, SEG_S * len(names) + 1)
-    for i, (name, codec) in enumerate(zip(names, codecs)):
+    for i, (name, codec, audio) in enumerate(zip(names, codecs, audios)):
         encode(os.path.join(media_dir, name), src, i * SEG_S, SEG_S,
-               creation_time, codec)
+               creation_time, codec, audio)
 
 
 def make_single(media_dir, name, source, creation_time, codec='h264'):
