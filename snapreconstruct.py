@@ -211,7 +211,13 @@ def probe_videos(media_dir):
         rows.append(dict(
             f=f, dur=float(d['format'].get('duration', 0)), ct=ct, ts=ts,
             res=f"{v.get('width')}x{v.get('height')}", vcodec=v.get('codec_name'),
-            audio=bool(a), mtime=os.path.getmtime(os.path.join(media_dir, f))))
+            audio=bool(a),
+            acodec=a[0].get('codec_name') if a else None,
+            arate=a[0].get('sample_rate') if a else None,
+            alayout=(a[0].get('channel_layout')
+                     or ('mono' if a[0].get('channels') == 1 else 'stereo'))
+            if a else None,
+            mtime=os.path.getmtime(os.path.join(media_dir, f))))
     prog.close()
     return rows
 
@@ -231,21 +237,29 @@ def cluster(rows):
 
 
 def boundary_frames(media_dir, fname, cache_dir):
-    """Return (first_frame, last_frame) as raw 64x64 grayscale bytes."""
+    """Return (first_frame, last_frame) as raw 64x64 grayscale bytes, or
+    (None, None) if ffmpeg cannot decode the file (it then matches nothing and
+    is treated as a standalone video)."""
     base = os.path.join(cache_dir, fname)
-    if not os.path.exists(base + '.first'):
+    if not os.path.exists(base + '.last'):
         src = os.path.join(media_dir, fname)
         scale = f'scale={FRAME_SIZE}:{FRAME_SIZE}'
-        subprocess.run(
-            [FFMPEG, '-y', '-v', 'error', '-i', src, '-frames:v', '1',
-             '-vf', scale, '-f', 'rawvideo', '-pix_fmt', 'gray', base + '.first'],
-            check=True)
-        p = subprocess.run(
-            [FFMPEG, '-y', '-v', 'error', '-sseof', '-0.3', '-i', src,
-             '-vf', scale, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'],
-            capture_output=True, check=True)
-        with open(base + '.last', 'wb') as fh:
-            fh.write(p.stdout[-FRAME_SIZE * FRAME_SIZE:])
+        try:
+            subprocess.run(
+                [FFMPEG, '-y', '-v', 'error', '-i', src, '-frames:v', '1',
+                 '-vf', scale, '-f', 'rawvideo', '-pix_fmt', 'gray', base + '.first'],
+                capture_output=True, check=True)
+            p = subprocess.run(
+                [FFMPEG, '-y', '-v', 'error', '-sseof', '-0.3', '-i', src,
+                 '-vf', scale, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'],
+                capture_output=True, check=True)
+            with open(base + '.last', 'wb') as fh:
+                fh.write(p.stdout[-FRAME_SIZE * FRAME_SIZE:])
+        except (subprocess.CalledProcessError, OSError):
+            for ext in ('.first', '.last'):
+                if os.path.exists(base + ext):
+                    os.remove(base + ext)
+            return None, None
     with open(base + '.first', 'rb') as fh:
         first = fh.read()
     with open(base + '.last', 'rb') as fh:
@@ -271,6 +285,8 @@ def build_chains(clusters, media_dir, cache_dir):
         for x in c:
             prog.step(x['f'])
             frames[x['f']] = boundary_frames(media_dir, x['f'], cache_dir)
+            if frames[x['f']][0] is None:
+                prog.interrupt(f"  ! could not read frames, treating as separate: {x['f']}")
         n = len(c)
         dists = {}
         for i, j in itertools.permutations(range(n), 2):
@@ -329,39 +345,84 @@ def sender_for(ts, events):
     return best[1] if abs(best[0] - ts) <= SENDER_MATCH_MAX_S else 'unknown'
 
 
+def silence_src(ref, dur):
+    """lavfi input args producing `dur` seconds of silence shaped like `ref`."""
+    rate = ref['arate'] or '48000'
+    layout = ref['alayout'] or 'stereo'
+    return ['-f', 'lavfi', '-t', f'{dur:.3f}',
+            '-i', f'anullsrc=r={rate}:cl={layout}']
+
+
 def merge_chain(chain, media_dir, out_path, ct, mtime, tmp_dir):
     """Concat segments: losslessly (stream copy) when all parts share one video
     codec, else via re-encode (Snapchat occasionally mixes h264 and hevc parts
     in one video, which cannot share an mp4 track). For the lossless path,
     stream order is normalized first because Snapchat sometimes muxes
     audio-first in one segment and video-first in the next, which silently
-    corrupts concat-demuxer output."""
-    all_audio = all(x['audio'] for x in chain)
+    corrupts concat-demuxer output.
+
+    If only some segments have audio, the silent ones get a silent audio track
+    so the rest of the video keeps its sound. The result is written to a temp
+    file and only moved to out_path once it has been verified, so a failed
+    merge never leaves a broken file behind. Returns an error string or None."""
+    try:
+        return _merge_chain(chain, media_dir, out_path, ct, mtime, tmp_dir)
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as e:
+        msg = e.stderr if isinstance(e, subprocess.CalledProcessError) else None
+        if isinstance(msg, bytes):
+            msg = msg.decode(errors='replace')
+        return (msg or '').strip() or str(e)
+
+
+def _merge_chain(chain, media_dir, out_path, ct, mtime, tmp_dir):
+    ref = next((x for x in chain if x['audio']), None)
+    has_audio = ref is not None
     mixed_codec = len({x['vcodec'] for x in chain}) > 1
+    # Silence we generate is AAC; stream-copy concat needs every part to use
+    # the same audio codec, so anything else goes through the re-encode path.
+    if has_audio and not all(x['audio'] for x in chain) and ref['acodec'] != 'aac':
+        mixed_codec = True
+    tmp_out = os.path.join(tmp_dir, 'merged.mp4')
     if mixed_codec:
-        inputs, fparts = [], []
-        for k, x in enumerate(chain):
+        inputs, fparts, n_in = [], [], 0
+        for x in chain:
             inputs += ['-i', os.path.join(media_dir, x['f'])]
-            fparts.append(f'[{k}:v:0]' + (f'[{k}:a:0]' if all_audio else ''))
+            v_idx = n_in
+            n_in += 1
+            part = f'[{v_idx}:v:0]'
+            if has_audio:
+                if x['audio']:
+                    part += f'[{v_idx}:a:0]'
+                else:
+                    inputs += silence_src(ref, x['dur'])
+                    part += f'[{n_in}:a:0]'
+                    n_in += 1
+            fparts.append(part)
         fc = ''.join(fparts) + \
-            f'concat=n={len(chain)}:v=1:a={1 if all_audio else 0}[v]' + \
-            ('[a]' if all_audio else '')
-        maps = ['-map', '[v]'] + (['-map', '[a]'] if all_audio else [])
+            f'concat=n={len(chain)}:v=1:a={1 if has_audio else 0}[v]' + \
+            ('[a]' if has_audio else '')
+        maps = ['-map', '[v]'] + (['-map', '[a]'] if has_audio else [])
         cmd = ([FFMPEG, '-y', '-v', 'error'] + inputs
                + ['-filter_complex', fc] + maps
                + ['-c:v', 'libx264', '-crf', '18', '-preset', 'medium']
-               + (['-c:a', 'aac', '-b:a', '160k'] if all_audio else [])
+               + (['-c:a', 'aac', '-b:a', '160k'] if has_audio else [])
                + ['-movflags', '+faststart', '-metadata', 'creation_time=' + ct,
-                  out_path])
+                  tmp_out])
         r = subprocess.run(cmd, capture_output=True, text=True)
     else:
         norm_files = []
         for k, x in enumerate(chain):
             t = os.path.join(tmp_dir, f'norm{k}.mp4')
-            maps = ['-map', '0:v:0'] + (['-map', '0:a:0'] if all_audio else [])
-            subprocess.run(
-                [FFMPEG, '-y', '-v', 'error', '-i', os.path.join(media_dir, x['f'])]
-                + maps + ['-c', 'copy', t], check=True)
+            src = ['-i', os.path.join(media_dir, x['f'])]
+            if has_audio and not x['audio']:
+                cmd = (src + silence_src(ref, x['dur'])
+                       + ['-map', '0:v:0', '-map', '1:a:0',
+                          '-c:v', 'copy', '-c:a', 'aac', '-shortest'])
+            else:
+                cmd = src + ['-map', '0:v:0'] + \
+                    (['-map', '0:a:0'] if has_audio else []) + ['-c', 'copy']
+            subprocess.run([FFMPEG, '-y', '-v', 'error'] + cmd + [t],
+                           capture_output=True, check=True)
             norm_files.append(t)
         lst = os.path.join(tmp_dir, 'concat.txt')
         with open(lst, 'w') as fh:
@@ -370,33 +431,49 @@ def merge_chain(chain, media_dir, out_path, ct, mtime, tmp_dir):
         r = subprocess.run(
             [FFMPEG, '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', lst,
              '-c', 'copy', '-movflags', '+faststart',
-             '-metadata', 'creation_time=' + ct, out_path],
+             '-metadata', 'creation_time=' + ct, tmp_out],
             capture_output=True, text=True)
     if r.returncode or r.stderr.strip():
         return r.stderr.strip() or f'ffmpeg exit {r.returncode}'
-    os.utime(out_path, (mtime, mtime))
-    d = ffprobe(out_path)
+    d = ffprobe(tmp_out)
+    if not d or 'duration' not in d.get('format', {}):
+        return 'merged file is unreadable'
     got = float(d['format']['duration'])
     want = sum(x['dur'] for x in chain)
     if abs(got - want) > 0.5:
         return f'duration mismatch: got {got:.2f}s, expected {want:.2f}s'
+    os.utime(tmp_out, (mtime, mtime))
+    shutil.move(tmp_out, out_path)
     return None
 
 
-def unique_path(out_dir, name):
-    base, ext = os.path.splitext(name)
-    path = os.path.join(out_dir, name)
-    n = 2
-    while os.path.exists(path):
-        path = os.path.join(out_dir, f'{base}_{n}{ext}')
-        n += 1
-    return path
+class NameAllocator:
+    """Hands out output filenames that are unique within one run.
+
+    Names are deterministic (same input -> same names), so a rerun into the
+    same output folder replaces its earlier files instead of piling up _2
+    copies, while two different videos that would share a name in one run
+    (same second, same sender) get _2, _3, ... suffixes instead of
+    overwriting each other."""
+
+    def __init__(self):
+        self.used = set()
+
+    def take(self, name):
+        base, ext = os.path.splitext(name)
+        cand, n = name, 2
+        while cand.lower() in self.used:
+            cand = f'{base}_{n}{ext}'
+            n += 1
+        self.used.add(cand.lower())
+        return cand
 
 
-def copy_singles(singles, media_dir, out_dir, events):
+def copy_singles(singles, media_dir, out_dir, events, names):
     """Copy videos that were never split into the output dir, renamed with the
-    same timestamp+sender scheme (suffix _1part) so the set is complete."""
-    copied = []
+    same timestamp+sender scheme (suffix _1part) so the set is complete.
+    Returns (copied, errors)."""
+    copied, errors = [], []
     prog = Progress('renaming + copying', len(singles))
     for x in singles:
         prog.step(x['f'])
@@ -404,12 +481,22 @@ def copy_singles(singles, media_dir, out_dir, events):
         stamp = datetime.datetime.fromtimestamp(
             ts, datetime.timezone.utc).strftime('%Y-%m-%d_%H-%M-%S')
         sender = sender_for(ts, events)
-        path = unique_path(out_dir, f'{stamp}_{sender}_1part.mp4')
-        shutil.copy2(os.path.join(media_dir, x['f']), path)
+        path = os.path.join(out_dir, names.take(f'{stamp}_{sender}_1part.mp4'))
+        src = os.path.join(media_dir, x['f'])
+        try:
+            st = os.stat(src)
+            # Already copied by an earlier run: copy2 kept size and mtime.
+            if not (os.path.exists(path) and os.path.getsize(path) == st.st_size
+                    and int(os.path.getmtime(path)) == int(st.st_mtime)):
+                shutil.copy2(src, path)
+        except OSError as e:
+            errors.append((os.path.basename(path), str(e)))
+            prog.interrupt(f"  ✗ {x['f']}: {e}")
+            continue
         copied.append(dict(output=os.path.basename(path), sender=sender,
                            duration=round(x['dur'], 2), parts=[x['f']]))
     prog.close()
-    return copied
+    return copied, errors
 
 
 def main():
@@ -469,18 +556,20 @@ def main():
             print('  ! no json/ history found - senders will be "unknown"')
 
         phase(f'Stitching {len(chains)} videos')
-        report, errors = [], []
+        names = NameAllocator()
+        report, errors, failed_parts = [], [], set()
         prog = Progress('stitching', len(chains))
         for chain in chains:
             ct = chain[0]['ct']
             stamp = ct[:19].replace('T', '_').replace(':', '-')
             sender = sender_for(chain[0]['ts'], events)
-            name = f'{stamp}_{sender}_{len(chain)}parts.mp4'
+            name = names.take(f'{stamp}_{sender}_{len(chain)}parts.mp4')
             prog.step(name)
             err = merge_chain(chain, media_dir, os.path.join(out_dir, name),
                               ct, chain[0]['mtime'], tmp)
             if err:
                 errors.append((name, err))
+                failed_parts.update(x['f'] for x in chain)
                 prog.interrupt(f'  ✗ {name}: {err}')
             else:
                 report.append(dict(output=name, sender=sender,
@@ -489,11 +578,18 @@ def main():
         prog.close()
 
     singles_report = []
-    if not args.merged_only:
-        chained = {x['f'] for chain in chains for x in chain}
+    # Segments of a video that failed to stitch are copied individually, so a
+    # failure never makes footage disappear from the output.
+    chained = {x['f'] for chain in chains for x in chain} - failed_parts
+    if args.merged_only:
+        singles = [r for r in rows if r['f'] in failed_parts]
+    else:
         singles = [r for r in rows if r['f'] not in chained]
+    if singles:
         phase(f'Renaming + copying {len(singles)} single-segment videos')
-        singles_report = copy_singles(singles, media_dir, out_dir, events)
+        singles_report, copy_errors = copy_singles(
+            singles, media_dir, out_dir, events, names)
+        errors += copy_errors
 
     with open(os.path.join(out_dir, 'merge_report.json'), 'w') as fh:
         json.dump(dict(merged=report, singles=singles_report, errors=errors,
@@ -502,7 +598,8 @@ def main():
     total = sum(r['duration'] for r in report)
     senders = sorted({r['sender'] for r in report + singles_report} - {'unknown'})
     print('\n' + '─' * 56)
-    print(f'✔ {len(report)} videos reconstructed from {n_seg} segments '
+    print(f'✔ {len(report)} videos reconstructed from '
+          f'{sum(len(r["parts"]) for r in report)} segments '
           f'({total / 60:.1f} min of footage)')
     if singles_report:
         print(f'✔ {len(singles_report)} single videos renamed + copied')
@@ -511,6 +608,9 @@ def main():
     if burst_singles:
         print(f'• {len(burst_singles)} burst files kept separate '
               f'(same send time, different videos)')
+    if failed_parts:
+        print(f'• {len(failed_parts)} segments of unstitchable videos were '
+              f'copied individually instead')
     if errors:
         print(f'✗ {len(errors)} FAILED - details in merge_report.json')
     print(f'→ {out_dir}')
