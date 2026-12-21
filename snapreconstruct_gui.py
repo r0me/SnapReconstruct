@@ -25,6 +25,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from snaparchive.export import ExportError, find_sources, list_media
+from snaparchive.library import Archive, ArchiveError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLI = os.path.join(HERE, 'snapreconstruct.py')
@@ -47,6 +48,7 @@ ARCHIVE_PHASES = [
     ('Making previews', 'Making previews'),
     ('Writing', 'Writing your chats and statistics'),
 ]
+REBUILD_PHASES = [('Writing', 'Writing the pages')]
 SUMMARY_RES = {  # the closing summary lines of the command-line tool
     'merged': re.compile(r'^✔ (\d+) videos reconstructed from (\d+) segments '
                          r'\(([\d.]+) min'),
@@ -126,6 +128,7 @@ class App:
         self.proc = None
         self.lines = queue.Queue()
         self.export_dir = None
+        self.archive_dir = None
         self.out_dir = None
         self.phases = PHASES
         self.phase_count = len(PHASES)
@@ -136,12 +139,15 @@ class App:
         self.export_var = tk.StringVar()
         self.output_var = tk.StringVar()
         self.copy_singles_var = tk.BooleanVar(value=True)
+        self.archive_var = tk.StringVar()
         self.export_status = tk.StringVar(value='Nothing chosen yet.')
+        self.archive_status = tk.StringVar()
         self.status = tk.StringVar(value='Choose your Snapchat export to begin.')
         self.output_touched = False
 
         self._build()
         self.export_var.trace_add('write', lambda *_: self._check_export())
+        self.archive_var.trace_add('write', lambda *_: self._check_archive())
         self.output_var.trace_add('write', lambda *_: self._update_start())
         self.mode.trace_add('write', lambda *_: self._mode_changed())
         self._mode_changed()
@@ -167,13 +173,14 @@ class App:
         self.mode_btns = []
         for value, text in (
                 ('archive', 'Everything: chats, photos, full-length videos, statistics and a map'),
-                ('videos', 'Only the full-length videos from chats, in one folder')):
+                ('videos', 'Only the full-length videos from chats, in one folder'),
+                ('rebuild', 'Rebuild an archive you already made, to give it the newest look')):
             btn = ttk.Radiobutton(s0, text=text, value=value, variable=self.mode)
             btn.pack(anchor='w', pady=1)
             self.mode_btns.append(btn)
 
         # Step 1
-        s1 = ttk.LabelFrame(main, text=' 1. Your Snapchat export ', padding=p)
+        s1 = self.export_frame = ttk.LabelFrame(main, text=' 1. Your Snapchat export ', padding=p)
         s1.grid(sticky='ew', pady=(0, p))
         s1.columnconfigure(0, weight=1)
         self.export_help = ttk.Label(s1, foreground=DIM, wraplength=500, justify='left')
@@ -188,8 +195,7 @@ class App:
         self.export_status_lbl.grid(row=2, columnspan=3, sticky='w', pady=(4, 0))
 
         # Step 2
-        s2 = ttk.LabelFrame(main, text=' 2. Where to save it ',
-                            padding=p)
+        s2 = self.output_frame = ttk.LabelFrame(main, text=' 2. Where to save it ', padding=p)
         s2.grid(sticky='ew', pady=(0, p))
         s2.columnconfigure(0, weight=1)
         self.output_help = ttk.Label(s2, foreground=DIM, wraplength=500, justify='left')
@@ -204,8 +210,24 @@ class App:
             text='Also copy videos that were never split, so every video is in one place')
         self.singles_chk.grid(row=2, columnspan=2, sticky='w', pady=(8, 0))
 
+        # Instead of steps 1 and 2 when rebuilding
+        sa = self.archive_frame = ttk.LabelFrame(main, text=' 1. Your archive ', padding=p)
+        sa.grid(sticky='ew', pady=(0, p))
+        sa.columnconfigure(0, weight=1)
+        ttk.Label(sa, foreground=DIM, wraplength=500, justify='left', text=(
+            'The archive folder this program made earlier, with "index.html" inside. Only its '
+            'pages are written again. Your photos and videos stay as they are, and you '
+            'don\'t need the Snapchat export.')).grid(columnspan=2, sticky='w')
+        self.archive_entry = ttk.Entry(sa, textvariable=self.archive_var)
+        self.archive_entry.grid(row=1, column=0, sticky='ew', pady=(6, 0))
+        self.archive_btn = ttk.Button(sa, text='Choose…', command=self._pick_archive)
+        self.archive_btn.grid(row=1, column=1, padx=(6, 0), pady=(6, 0))
+        self.archive_status_lbl = ttk.Label(sa, textvariable=self.archive_status,
+                                            wraplength=500, justify='left')
+        self.archive_status_lbl.grid(row=2, columnspan=2, sticky='w', pady=(4, 0))
+
         # Step 3
-        s3 = ttk.LabelFrame(main, text=' 3. Start ', padding=p)
+        s3 = self.start_frame = ttk.LabelFrame(main, text=' 3. Start ', padding=p)
         s3.grid(sticky='ew')
         s3.columnconfigure(0, weight=1)
         btns = ttk.Frame(s3)
@@ -254,7 +276,25 @@ class App:
     def archiving(self):
         return self.mode.get() == 'archive'
 
+    @property
+    def rebuilding(self):
+        return self.mode.get() == 'rebuild'
+
     def _mode_changed(self):
+        steps, archive = (self.export_frame, self.output_frame), (self.archive_frame,)
+        for frame in steps if self.rebuilding else archive:
+            frame.grid_remove()
+        for frame in archive if self.rebuilding else steps:
+            frame.grid()
+        self.start_frame.configure(text=' 2. Start ' if self.rebuilding else ' 3. Start ')
+        if self.rebuilding:
+            self.open_btn.configure(text='Open the archive')
+            made = self.output_var.get().strip()
+            if not self.archive_var.get().strip() and made and Archive(made).exists:
+                self.archive_var.set(made)
+            else:
+                self._check_archive()
+            return
         if self.archiving:
             self.zip_btn.grid(row=1, column=1, padx=(6, 0), pady=(6, 0))
             self.export_btn.configure(text='Choose folder…')
@@ -280,7 +320,7 @@ class App:
         self._check_export()
 
     def _open_result(self):
-        if self.archiving:
+        if self.archiving or self.rebuilding:
             webbrowser.open(Path(self.out_dir, 'index.html').as_uri())
         else:
             open_in_file_manager(self.out_dir)
@@ -299,6 +339,36 @@ class App:
             initialdir=self.export_var.get() or os.path.expanduser('~'))
         if path:
             self.export_var.set(os.path.normpath(path))
+
+    def _pick_archive(self):
+        path = filedialog.askdirectory(
+            parent=self.root, title='Choose your archive folder',
+            initialdir=self.archive_var.get() or os.path.expanduser('~'))
+        if path:
+            self.archive_var.set(os.path.normpath(path))
+
+    def _check_archive(self):
+        raw = self.archive_var.get().strip()
+        self.archive_dir, colour = None, DIM
+        if self.proc is None:
+            self.progress.configure(value=0)
+            self.open_btn.pack_forget()
+        if not raw:
+            self.archive_status.set('Nothing chosen yet.')
+        else:
+            try:
+                archive = Archive.open(raw)
+                self.archive_dir, colour = archive.path, GOOD
+                n = len(archive.media)
+                self.archive_status.set(
+                    f'✓ Found an archive with {n:,} file{"s" if n != 1 else ""}.')
+            except (ArchiveError, OSError) as e:
+                colour = BAD
+                self.archive_status.set(
+                    '✗ No archive found here. Choose the folder that has "index.html" in it.'
+                    if not Archive(os.path.expanduser(raw)).exists else f'✗ {e}')
+        self.archive_status_lbl.configure(foreground=colour)
+        self._update_start()
 
     def _pick_output(self):
         start = self.output_var.get()
@@ -357,11 +427,13 @@ class App:
         self._update_start()
 
     def _update_start(self):
-        ready = bool(self.export_dir and self.output_var.get().strip()
-                     and self.proc is None)
+        chosen = self.archive_dir if self.rebuilding else self.export_dir
+        ready = bool(chosen and self.proc is None
+                     and (self.rebuilding or self.output_var.get().strip()))
         self.start_btn.configure(state='normal' if ready else 'disabled')
-        if self.proc is None and not ready and not self.export_dir:
-            self.status.set('Choose your Snapchat export to begin.')
+        if self.proc is None and not chosen:
+            self.status.set('Choose your archive to begin.' if self.rebuilding
+                            else 'Choose your Snapchat export to begin.')
         elif self.proc is None and ready and self.progress['value'] == 0:
             self.status.set('Ready. Press Start.')
 
@@ -380,15 +452,19 @@ class App:
                 '  macOS:    brew install ffmpeg\n'
                 '  Linux:    sudo apt install ffmpeg'), parent=self.root)
             return
-        cli = ARCHIVE_CLI if self.archiving else CLI
+        cli = ARCHIVE_CLI if self.archiving or self.rebuilding else CLI
         if not os.path.exists(cli):
             messagebox.showerror('File missing', (
                 f'Could not find {os.path.basename(cli)} next to this program:\n{cli}'),
                 parent=self.root)
             return
-        self.out_dir = os.path.abspath(os.path.expanduser(self.output_var.get().strip()))
+        self.out_dir = self.archive_dir if self.rebuilding else os.path.abspath(
+            os.path.expanduser(self.output_var.get().strip()))
         cmd = [sys.executable, '-u', cli]
-        if self.archiving:
+        if self.rebuilding:
+            cmd += ['rebuild', self.out_dir]
+            self.phases, self.phase_count = REBUILD_PHASES, len(REBUILD_PHASES)
+        elif self.archiving:
             cmd += ['organize', self.export_dir, '-o', self.out_dir]
             self.phases, self.phase_count = ARCHIVE_PHASES, len(ARCHIVE_PHASES)
         else:
@@ -490,8 +566,9 @@ class App:
             del self.phase_index
         if cancelled:
             self.progress.configure(value=0)
-            self.status.set('Cancelled. Files already finished were kept in the '
-                            'output folder.')
+            self.status.set('Cancelled. Press Start to write the pages again.' if self.rebuilding
+                            else 'Cancelled. Files already finished were kept in the '
+                                 'output folder.')
         elif code == 0:
             self.progress.configure(value=100)
             self.status.set(self._summary_text())
@@ -505,6 +582,9 @@ class App:
                 self._toggle_details()
 
     def _summary_text(self):
+        if self.rebuilding:
+            return ('Done! The pages were written again. If the archive is already open in '
+                    'your browser, reload it there.')
         def n(count, one, many):
             return f'{count} {one if int(count) == 1 else many}'
         parts = []
@@ -539,7 +619,7 @@ class App:
     def _set_running(self, running):
         state = 'disabled' if running else 'normal'
         for w in (self.export_entry, self.export_btn, self.zip_btn, self.output_entry,
-                  self.output_btn, self.singles_chk, *self.mode_btns):
+                  self.output_btn, self.singles_chk, self.archive_entry, self.archive_btn, *self.mode_btns):
             w.configure(state=state)
         self.start_btn.configure(state='disabled')
         if running:

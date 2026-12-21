@@ -99,7 +99,7 @@ Merged files keep the original recording timestamp both in their mp4 metadata (`
 python3 snapreconstruct_gui.py
 ```
 
-A simple window for people who'd rather not use the terminal. Pick **Everything** for the full archive or **Only the full-length videos**, choose your export, check where it will be saved, and press **Start**. It shows each step with a progress bar, a plain-English result, and a button to open what was made. "Show details" reveals the full log. It runs the same command-line tools underneath, so results are identical.
+A simple window for people who'd rather not use the terminal. Pick **Everything** for the full archive or **Only the full-length videos**, choose your export, check where it will be saved, and press **Start**. It shows each step with a progress bar, a plain-English result, and a button to open what was made. Pick **Rebuild an archive you already made** to write the pages of an existing archive again, so it gets the newest look; the photos and videos are left alone. "Show details" reveals the full log. It runs the same command-line tools underneath, so results are identical.
 
 Needs tkinter (bundled with the python.org installers for Windows and macOS; on Debian/Ubuntu run `sudo apt install python3-tk`).
 
