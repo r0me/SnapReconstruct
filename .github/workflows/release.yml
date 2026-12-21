@@ -55,7 +55,7 @@ jobs:
           out=$("$PKG/snapreconstruct" --version)
           echo "$out"
           # must pick up the bundled ffmpeg, not one from the runner's PATH
-          echo "$out" | grep -q "$PKG" || { echo "bundled ffmpeg not used"; exit 1; }
+          echo "$out" | tr -d '\n' | grep -q "$PKG.ffmpeg" || { echo "bundled ffmpeg not used"; exit 1; }
           "$PKG"/ffmpeg -hide_banner -version | head -1
           "$PKG"/ffprobe -hide_banner -version | head -1
 
