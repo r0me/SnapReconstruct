@@ -1,4 +1,0 @@
-# For snaparchiverecon.py only (Python 3.10+). snapreconstruct.py needs none of this.
-# Pinned exactly: snaparchiverecon.py replaces some of SnapXO's internals.
-# SnapXO is GPL-3.0-only.
-snapxo[spreadsheet,docker]==2.1.0

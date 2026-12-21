@@ -99,44 +99,44 @@ Merged files keep the original recording timestamp both in their mp4 metadata (`
 python3 snapreconstruct_gui.py
 ```
 
-A separate, simple window for people who'd rather not use the terminal. Choose your export folder, check where the videos will be saved, and press **Start**. It shows each step with a progress bar, a plain-English result, and a button to open the finished videos. "Show details" reveals the full log. It runs the same `snapreconstruct.py` underneath, so results are identical.
+A simple window for people who'd rather not use the terminal. Pick **Everything** for the full archive or **Only the full-length videos**, choose your export, check where it will be saved, and press **Start**. It shows each step with a progress bar, a plain-English result, and a button to open what was made. "Show details" reveals the full log. It runs the same command-line tools underneath, so results are identical.
 
 Needs tkinter (bundled with the python.org installers for Windows and macOS; on Debian/Ubuntu run `sudo apt install python3-tk`).
 
-## 🗂️ Full archive with full-length videos
+## 🗂️ Full archive: chats, memories, stats and map
 
-`snaparchiverecon.py` runs [SnapXO](https://github.com/posch-dev/snapxo) with the video rebuilding from this project in front of it. You get everything SnapXO does (searchable chats, media gallery, stats and charts, Snap Map, PDFs, spreadsheets, self-hosting, merging exports, H.265, GPS, overlays, voice messages to MP3), and split videos appear once, at full length, in the gallery and in the chats.
+`snaparchiverecon.py` turns the whole export into an archive you open in your browser. Every split video is put back together first, so chats and galleries show it once, at full length.
 
 ```bash
-python3 -m pip install -r requirements-archive.txt      # Python 3.10+
-python3 snaparchiverecon.py organize mydata.zip -o my-archive -y
+python3 snaparchiverecon.py organize mydata.zip -o my-archive
 ```
 
-Then open `my-archive/index.html`. The ZIP can also be an unzipped export folder.
+Then open `my-archive/index.html`. It works offline, on a computer or a phone. Like the rest of this project it needs only Python 3.8+ and ffmpeg, nothing to `pip install`.
+
+- 💬 **Chats** in time order, with photos, full-length videos and voice messages where they were sent. Search every message, or jump to a date
+- 🖼️ **Media** gallery with filters by type, year, person, memories or chats, and a button that shows the file in its chat
+- ✍️ **Text and stickers** (overlays) drawn back onto memories, each on its own part of a long video
+- 📊 **Stats** with charts, plus everything else in the export as tables
+- 🗺️ **Map** of your memories and location history, playable day by day. Street map tiles come from OpenStreetMap, only after you press the button
+- 📍 Dates and places written into photos, readable file names, exact duplicates kept once
 
 | Command | What it does |
 |---|---|
-| `organize EXPORT -o ARCHIVE` | Turn an export into an archive |
-| `organize EXPORT --into ARCHIVE` | Add a newer export to an archive you already have |
+| `organize EXPORT... -o ARCHIVE` | Make an archive. Takes ZIPs, an unzipped export, or a folder with several. If the archive exists, only what is new is added, so use it for newer exports and to continue after an interruption |
 | `info EXPORT` | Show what an export contains |
-| `rebuild` / `html` / `pdf` / `spreadsheet` / `docker` `ARCHIVE` | Refresh the pages, or write other formats from an archive |
+| `pdf ARCHIVE` | PDFs of the statistics, photos and chats. Uses the Chrome, Edge, Chromium or Brave you already have |
+| `spreadsheet ARCHIVE` | Statistics as Excel with charts, `--format ods` or `csv` |
+| `pages ARCHIVE` | A separate page per topic and per chat |
 | `merge ARCHIVE ARCHIVE -o NEW` | Merge archives |
-| `verify ARCHIVE`, `doctor` | Check an archive, check your tools |
-| `-i` | Answer questions instead of using flags |
+| `verify ARCHIVE [--full]` | Find missing or changed files |
+| `serve ARCHIVE` | Watch it on your phone over your home network, with a password |
+| `docker ARCHIVE` | The same as a docker compose file, for a home server |
+| `rebuild ARCHIVE` | Write the pages again, or change `--timezone` |
+| `doctor` | Check that everything needed is installed |
 
-Every flag is documented by SnapXO ([DOCUMENTATION.md](https://github.com/posch-dev/snapxo/blob/main/DOCUMENTATION.md)). `organize` has one extra:
+Run it without a command to be asked what to do. Useful `organize` options: `--dry-run`, `--media memories,chat`, `--types photos,videos,voice`, `--since` / `--until`, `--timezone`, `--layout month`, `--no-overlays`, `--no-stitch`, and `--h265` for smaller files (slow and slightly lossy; by default videos are not re-encoded unless something is drawn on them or their parts use different codecs).
 
-| Option | Default | Meaning |
-|---|---|---|
-| `--stitch all\|chat\|memories\|none` | `all` | Where split videos are rebuilt. `none` keeps the 10-second segments, like plain SnapXO |
-
-Good to know:
-
-- Your export is never modified. An unzipped export is processed through a temporary folder of links.
-- SnapXO re-encodes videos to H.265 to save space. Add `--no-encode` to keep the lossless stitch.
-- `_meta/full_length_videos.json` in the archive lists the segments behind each rebuilt video. If a video can't be rebuilt, its segments are kept and the reason is listed there.
-- Rebuilding happens in `organize`. An archive made earlier with plain SnapXO keeps its segments, so organize the original export again instead of using `--into` on it.
-- `pdf` needs a browser: `playwright install chromium`.
+**How files find their chat.** Snapchat's message list names the files that belong to it, and that is used first. If the names don't match, a video goes to the message sent within two minutes of its recording time, and a photo to the only chat that is missing media that day. Both are labelled "Matched by time" or "Matched by day". What still fits nowhere is listed under "Not matched to a chat".
 
 ## 🔬 How it works
 
@@ -212,7 +212,7 @@ The test suite needs only Python and ffmpeg (with libx264 and libx265). It gener
 python -m unittest discover -s tests -t . -v
 ```
 
-It covers clustering by creation time, ordering segments by frame continuity (with file names deliberately out of order), keeping unrelated clips from the same burst separate, merging a video whose parts mix h264 and HEVC, and a full CLI run. CI runs the same command on every push and pull request. The `snaparchiverecon.py` tests are skipped unless `requirements-archive.txt` is installed.
+It covers clustering by creation time, ordering segments by frame continuity (with file names deliberately out of order), keeping unrelated clips from the same burst separate, merging a video whose parts mix h264 and HEVC, and a full CLI run. CI runs the same command on every push and pull request.
 
 ## 🛠️ Making a release
 
@@ -228,7 +228,7 @@ Running the *Build standalone release* workflow by hand from the Actions tab bui
 
 [MIT](LICENSE)
 
-`snaparchiverecon.py` uses [SnapXO](https://github.com/posch-dev/snapxo) by posch-dev, which is GPL-3.0. It is installed separately and none of its code is in this repository. A download that bundles the two together would have to follow the GPL.
+The map uses [Leaflet](https://leafletjs.com) (BSD-2-Clause, in `snaparchive/leaflet/`).
 
 ---
 
