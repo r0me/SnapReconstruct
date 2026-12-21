@@ -79,6 +79,16 @@ python3 snapreconstruct.py [export_dir] [-o OUTPUT_DIR]
 
 Merged files keep the original recording timestamp both in their mp4 metadata (`creation_time`) and file modification time, so they sort correctly in any gallery app.
 
+### 🖱️ Prefer a window? Use the GUI
+
+```bash
+python3 snapreconstruct_gui.py
+```
+
+A separate, simple window for people who'd rather not use the terminal. Choose your export folder, check where the videos will be saved, and press **Start**. It shows each step with a progress bar, a plain-English result, and a button to open the finished videos. "Show details" reveals the full log. It runs the same `snapreconstruct.py` underneath, so results are identical.
+
+Needs tkinter (bundled with the python.org installers for Windows and macOS; on Debian/Ubuntu run `sudo apt install python3-tk`).
+
 ## 🔬 How it works
 
 ```mermaid
