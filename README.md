@@ -103,6 +103,41 @@ A separate, simple window for people who'd rather not use the terminal. Choose y
 
 Needs tkinter (bundled with the python.org installers for Windows and macOS; on Debian/Ubuntu run `sudo apt install python3-tk`).
 
+## 🗂️ Full archive with full-length videos
+
+`snaparchiverecon.py` runs [SnapXO](https://github.com/posch-dev/snapxo) with the video rebuilding from this project in front of it. You get everything SnapXO does (searchable chats, media gallery, stats and charts, Snap Map, PDFs, spreadsheets, self-hosting, merging exports, H.265, GPS, overlays, voice messages to MP3), and split videos appear once, at full length, in the gallery and in the chats.
+
+```bash
+python3 -m pip install -r requirements-archive.txt      # Python 3.10+
+python3 snaparchiverecon.py organize mydata.zip -o my-archive -y
+```
+
+Then open `my-archive/index.html`. The ZIP can also be an unzipped export folder.
+
+| Command | What it does |
+|---|---|
+| `organize EXPORT -o ARCHIVE` | Turn an export into an archive |
+| `organize EXPORT --into ARCHIVE` | Add a newer export to an archive you already have |
+| `info EXPORT` | Show what an export contains |
+| `rebuild` / `html` / `pdf` / `spreadsheet` / `docker` `ARCHIVE` | Refresh the pages, or write other formats from an archive |
+| `merge ARCHIVE ARCHIVE -o NEW` | Merge archives |
+| `verify ARCHIVE`, `doctor` | Check an archive, check your tools |
+| `-i` | Answer questions instead of using flags |
+
+Every flag is documented by SnapXO ([DOCUMENTATION.md](https://github.com/posch-dev/snapxo/blob/main/DOCUMENTATION.md)). `organize` has one extra:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--stitch all\|chat\|memories\|none` | `all` | Where split videos are rebuilt. `none` keeps the 10-second segments, like plain SnapXO |
+
+Good to know:
+
+- Your export is never modified. An unzipped export is processed through a temporary folder of links.
+- SnapXO re-encodes videos to H.265 to save space. Add `--no-encode` to keep the lossless stitch.
+- `_meta/full_length_videos.json` in the archive lists the segments behind each rebuilt video. If a video can't be rebuilt, its segments are kept and the reason is listed there.
+- Rebuilding happens in `organize`. An archive made earlier with plain SnapXO keeps its segments, so organize the original export again instead of using `--into` on it.
+- `pdf` needs a browser: `playwright install chromium`.
+
 ## 🔬 How it works
 
 ```mermaid
@@ -167,7 +202,7 @@ merged_videos/
 
 - Ordering relies on visual continuity at segment boundaries. A hard scene cut *exactly* on a 10-second boundary of a single recording could break a chain (in practice Snapchat segments are cut mid-recording, so boundaries always connect).
 - Sender attribution needs the export's `json/` folder; without it, files are named with `unknown`.
-- Only `.mp4` files in `chat_media/` are considered; images and overlay files are ignored.
+- `snapreconstruct.py` only considers `.mp4` files in `chat_media/`; images and overlay files are ignored. `snaparchiverecon.py` handles those, and memories.
 
 ## 🧪 Tests
 
@@ -177,7 +212,7 @@ The test suite needs only Python and ffmpeg (with libx264 and libx265). It gener
 python -m unittest discover -s tests -t . -v
 ```
 
-It covers clustering by creation time, ordering segments by frame continuity (with file names deliberately out of order), keeping unrelated clips from the same burst separate, merging a video whose parts mix h264 and HEVC, and a full CLI run. CI runs the same command on every push and pull request.
+It covers clustering by creation time, ordering segments by frame continuity (with file names deliberately out of order), keeping unrelated clips from the same burst separate, merging a video whose parts mix h264 and HEVC, and a full CLI run. CI runs the same command on every push and pull request. The `snaparchiverecon.py` tests are skipped unless `requirements-archive.txt` is installed.
 
 ## 🛠️ Making a release
 
@@ -192,6 +227,8 @@ Running the *Build standalone release* workflow by hand from the Actions tab bui
 ## 📄 License
 
 [MIT](LICENSE)
+
+`snaparchiverecon.py` uses [SnapXO](https://github.com/posch-dev/snapxo) by posch-dev, which is GPL-3.0. It is installed separately and none of its code is in this repository. A download that bundles the two together would have to follow the GPL.
 
 ---
 

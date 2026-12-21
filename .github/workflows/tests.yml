@@ -29,5 +29,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
           ffmpeg -hide_banner -encoders | grep -E 'libx264|libx265'
+      - name: Install SnapXO for the archive tests (needs Python 3.10+)
+        if: matrix.python != '3.8'
+        run: python -m pip install -r requirements-archive.txt
       - name: Run tests
         run: python -m unittest discover -s tests -t . -v
