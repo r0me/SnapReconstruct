@@ -99,9 +99,46 @@ Merged files keep the original recording timestamp both in their mp4 metadata (`
 python3 snapreconstruct_gui.py
 ```
 
-A separate, simple window for people who'd rather not use the terminal. Choose your export folder, check where the videos will be saved, and press **Start**. It shows each step with a progress bar, a plain-English result, and a button to open the finished videos. "Show details" reveals the full log. It runs the same `snapreconstruct.py` underneath, so results are identical.
+A simple window for people who'd rather not use the terminal. Pick **Everything** for the full archive or **Only the full-length videos**, choose your export, check where it will be saved, and press **Start**. It shows each step with a progress bar, a plain-English result, and a button to open what was made. "Show details" reveals the full log. It runs the same command-line tools underneath, so results are identical.
+
+**More options** has the settings for a full archive: which kinds of files, dates, timezone, folders per month, smaller videos and a trial run. **Something with an archive you already made** rebuilds its pages, makes PDFs, spreadsheets or separate pages, merges it with another archive, checks its files, or lets you watch it on your phone. Only the `docker` command and `verify --accept` need the terminal.
 
 Needs tkinter (bundled with the python.org installers for Windows and macOS; on Debian/Ubuntu run `sudo apt install python3-tk`).
+
+## 🗂️ Full archive: chats, memories, stats and map
+
+`snaparchiverecon.py` turns the whole export into an archive you open in your browser. Every split video is put back together first, so chats and galleries show it once, at full length.
+
+```bash
+python3 snaparchiverecon.py organize mydata.zip -o my-archive
+```
+
+Then open `my-archive/index.html`. It works offline, on a computer or a phone. Like the rest of this project it needs only Python 3.8+ and ffmpeg, nothing to `pip install`.
+
+- 💬 **Chats** in time order, with photos, full-length videos and voice messages where they were sent. Search every message, or jump to a date
+- 🖼️ **Media** gallery with filters by type, year, person, memories or chats, and a button that shows the file in its chat
+- ✍️ **Text and stickers** (overlays) drawn back onto memories, each on its own part of a long video
+- 📊 **Stats** with charts, plus everything else in the export as tables
+- 🗺️ **Map** of your memories and location history, playable day by day. Street map tiles come from OpenStreetMap, only after you press the button
+- 📍 Dates and places written into photos, readable file names, exact duplicates kept once
+
+| Command | What it does |
+|---|---|
+| `organize EXPORT... -o ARCHIVE` | Make an archive. Takes ZIPs, an unzipped export, or a folder with several. If the archive exists, only what is new is added, so use it for newer exports and to continue after an interruption |
+| `info EXPORT` | Show what an export contains |
+| `pdf ARCHIVE` | PDFs of the statistics, photos and chats. Uses the Chrome, Edge, Chromium or Brave you already have |
+| `spreadsheet ARCHIVE` | Statistics as Excel with charts, `--format ods` or `csv` |
+| `pages ARCHIVE` | A separate page per topic and per chat |
+| `merge ARCHIVE ARCHIVE -o NEW` | Merge archives |
+| `verify ARCHIVE [--full]` | Find missing or changed files |
+| `serve ARCHIVE` | Watch it on your phone over your home network, with a password |
+| `docker ARCHIVE` | The same as a docker compose file, for a home server |
+| `rebuild ARCHIVE` | Write the pages again, or change `--timezone` |
+| `doctor` | Check that everything needed is installed |
+
+Run it without a command to be asked what to do. Useful `organize` options: `--dry-run`, `--media memories,chat`, `--types photos,videos,voice`, `--since` / `--until`, `--timezone`, `--layout month`, `--no-overlays`, `--no-stitch`, and `--h265` for smaller files (slow and slightly lossy; by default videos are not re-encoded unless something is drawn on them or their parts use different codecs).
+
+**How files find their chat.** Snapchat's message list names the files that belong to it, and that is used first. If the names don't match, a video goes to the message sent within two minutes of its recording time, and a photo to the only chat that is missing media that day. Both are labelled "Matched by time" or "Matched by day". What still fits nowhere is listed under "Not matched to a chat".
 
 ## 🔬 How it works
 
@@ -167,7 +204,7 @@ merged_videos/
 
 - Ordering relies on visual continuity at segment boundaries. A hard scene cut *exactly* on a 10-second boundary of a single recording could break a chain (in practice Snapchat segments are cut mid-recording, so boundaries always connect).
 - Sender attribution needs the export's `json/` folder; without it, files are named with `unknown`.
-- Only `.mp4` files in `chat_media/` are considered; images and overlay files are ignored.
+- `snapreconstruct.py` only considers `.mp4` files in `chat_media/`; images and overlay files are ignored. `snaparchiverecon.py` handles those, and memories.
 
 ## 🧪 Tests
 
@@ -192,6 +229,8 @@ Running the *Build standalone release* workflow by hand from the Actions tab bui
 ## 📄 License
 
 [MIT](LICENSE)
+
+The map uses [Leaflet](https://leafletjs.com) (BSD-2-Clause, in `snaparchive/leaflet/`).
 
 ---
 
