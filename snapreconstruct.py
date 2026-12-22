@@ -500,7 +500,9 @@ def copy_singles(singles, media_dir, out_dir, events, names):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    # raw formatter: keeps --version on one line (no wrapping inside paths)
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('export_dir', nargs='?', default=None,
                     help='unzipped Snapchat export (contains chat_media/); '
                          'a folder picker opens if omitted')
