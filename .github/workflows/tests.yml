@@ -27,7 +27,7 @@ jobs:
       - name: Install ffmpeg (with libx264 + libx265)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth
           ffmpeg -hide_banner -encoders | grep -E 'libx264|libx265'
       - name: Run tests
-        run: python -m unittest discover -s tests -t . -v
+        run: xvfb-run -a python -m unittest discover -s tests -t . -v

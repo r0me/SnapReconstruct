@@ -200,6 +200,8 @@ def cmd_verify(a):
 def ask_password(a):
     if a.no_password:
         return None
+    if os.environ.get('SNAPARCHIVE_PASSWORD'):      # set by the window
+        return os.environ['SNAPARCHIVE_PASSWORD']
     if not sys.stdin.isatty():
         raise ArchiveError('Pass --no-password, or run this in a terminal to choose a password')
     first = getpass.getpass('Choose a password for the archive: ')
